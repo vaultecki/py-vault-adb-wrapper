@@ -1,9 +1,10 @@
 [project]
 name = "py-vault-adb-wrapper"
-version = "0.1.0"
+version = "0.1.1"
 description = "A Python wrapper for Android Debug Bridge (ADB) operations with JSON-based action configuration."
 readme = "README.md"
 requires-python = ">=3.9"
+keywords = ["adb", "android", "automation", "adbutils", "json-config"]
 dependencies = [
     "adbutils>=2.8.0",
 ]
@@ -13,6 +14,9 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.15",
 ]
+
+[project.urls]
+Repository = "https://github.com/vaultecki/py-vault-adb-wrapper"
 
 [tool.ruff]
 line-length = 100

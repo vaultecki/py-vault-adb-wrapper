@@ -3,6 +3,7 @@
 
 import json
 import logging
+import re
 import time
 from enum import Enum
 from pathlib import Path
@@ -10,8 +11,6 @@ from typing import Any, Optional, Union
 
 import adbutils
 
-# Setup Logging
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
@@ -86,8 +85,10 @@ class VaultPhone:
                 raise ValueError("UUID list must contain exactly 2 elements: [IP, Port]")
             uuid_str = f"{uuid[0]}:{uuid[1]}"
             try:
-                self.client.connect(uuid_str, timeout=connect_timeout)
-                logger.info(f"Connected to {uuid_str}")
+                # adb reports most failures as text instead of raising; in that case
+                # the device is missing from the list and _find_device() raises.
+                message = self.client.connect(uuid_str, timeout=connect_timeout)
+                logger.info(f"adb connect: {message}")
             except Exception as e:
                 raise DeviceNotFoundException(f"Connection to {uuid_str} failed: {e}") from e
         else:
@@ -108,7 +109,11 @@ class VaultPhone:
 
     def _find_device(self) -> None:
         """Find the device in the list of connected devices."""
-        devices = self.client.devices()
+        try:
+            devices = self.client.device_list()
+        except Exception as e:
+            raise DeviceNotFoundException(f"Could not list ADB devices: {e}") from e
+
         for device in devices:
             if device.serial == self.__uuid:
                 self.device = device
@@ -159,24 +164,26 @@ class VaultPhone:
         """
         return self.device is not None
 
-    def _substitute_args(self, expression: str, args: tuple[Any, ...]) -> str:
+    def _substitute_args(self, expression: Any, args: tuple[Any, ...]) -> str:
         """
         Replace $ARG0, $ARG1, ... in expression with provided arguments.
 
         Args:
-            expression: String with placeholders
+            expression: Value with placeholders (JSON numbers are converted to strings)
             args: Tuple of arguments
 
         Returns:
             String with replaced placeholders
         """
-        result = expression
-        for idx, arg in enumerate(args):
-            placeholder = f"$ARG{idx}"
-            # Basic escaping strategy for shell security
-            safe_arg = str(arg).replace('"', '\\"').replace("'", "\\'")
-            result = result.replace(placeholder, safe_arg)
-        return result
+
+        def replace(match: re.Match[str]) -> str:
+            idx = int(match.group(1))
+            if idx >= len(args):
+                return match.group(0)
+            # Basic quote escaping only, not full shell quoting
+            return str(args[idx]).replace('"', '\\"').replace("'", "\\'")
+
+        return re.sub(r"\$ARG(\d+)", replace, str(expression))
 
     def _execute_shell(self, command: str, args: tuple[Any, ...]) -> str:
         """Execute shell command."""
@@ -221,7 +228,7 @@ class VaultPhone:
         source = self._substitute_args(action_data[0], args)
         destination = self._substitute_args(action_data[1], args)
         logger.debug(f"Pull: {source} -> {destination}")
-        return self.device.pull(source, destination)
+        return self.device.sync.pull(source, destination)
 
     def _execute_forward(self, action_data: list[str], args: tuple[Any, ...]) -> Any:
         """Set up port forwarding."""
@@ -310,6 +317,7 @@ class VaultPhone:
 
 if __name__ == "__main__":
     # Example usage
+    logging.basicConfig(level=logging.INFO)
     try:
         phone = VaultPhone(
             uuid="TA986027DH",  # or ["192.168.1.100", "5555"] for WiFi

@@ -1,5 +1,6 @@
 from unittest.mock import MagicMock
 
+import adbutils
 import pytest
 
 from vault_adb_wrapper import (
@@ -22,10 +23,18 @@ class TestConstruction:
         assert phone.uuid == SERIAL
 
     def test_device_not_found(self, patch_adb_client, config_file):
-        patch_adb_client.devices.return_value = []
+        patch_adb_client.device_list.return_value = []
 
         with pytest.raises(DeviceNotFoundException):
             VaultPhone(uuid=SERIAL, config=config_file)
+
+    def test_adb_server_error_is_wrapped(self, patch_adb_client, config_file):
+        patch_adb_client.device_list.side_effect = adbutils.AdbError("no server")
+
+        with pytest.raises(DeviceNotFoundException) as exc_info:
+            VaultPhone(uuid=SERIAL, config=config_file)
+
+        assert isinstance(exc_info.value.__cause__, adbutils.AdbError)
 
     def test_config_file_missing(self, patch_adb_client, tmp_path):
         missing = tmp_path / "does-not-exist.json"
@@ -78,6 +87,23 @@ class TestSubstituteArgs:
         result = phone._substitute_args("$ARG0 and $ARG1", ("foo", "bar"))
 
         assert result == "foo and bar"
+
+    def test_two_digit_placeholders(self, patch_adb_client, config_file):
+        phone = VaultPhone(uuid=SERIAL, config=config_file)
+
+        result = phone._substitute_args("$ARG1 $ARG10", tuple("abcdefghijk"))
+
+        assert result == "b k"
+
+    def test_argument_values_are_not_substituted_again(self, patch_adb_client, config_file):
+        phone = VaultPhone(uuid=SERIAL, config=config_file)
+
+        assert phone._substitute_args("$ARG0", ("$ARG1", "x")) == "$ARG1"
+
+    def test_placeholder_without_argument_is_kept(self, patch_adb_client, config_file):
+        phone = VaultPhone(uuid=SERIAL, config=config_file)
+
+        assert phone._substitute_args("$ARG0 $ARG1", ("a",)) == "a $ARG1"
 
     def test_escapes_quotes(self, patch_adb_client, config_file):
         phone = VaultPhone(uuid=SERIAL, config=config_file)
@@ -160,7 +186,7 @@ class TestAction:
 
         results = phone.action("copy_out", "/sdcard/app.apk", "local.apk")
 
-        fake_device.pull.assert_called_once_with("/sdcard/app.apk", "local.apk")
+        fake_device.sync.pull.assert_called_once_with("/sdcard/app.apk", "local.apk")
         assert results == ["pull-ok"]
 
     def test_forward_with_enough_args(self, patch_adb_client, fake_device, config_file):
@@ -170,6 +196,11 @@ class TestAction:
 
         fake_device.forward.assert_called_once_with("tcp:8080", "tcp:8080")
         assert results == ["forward-ok"]
+
+    def test_sleep_accepts_json_number(self, patch_adb_client, config_file):
+        phone = VaultPhone(uuid=SERIAL, config=config_file)
+
+        assert phone.action("wait_number") == [True]
 
     def test_unknown_action_type_yields_none(self, patch_adb_client, config_file):
         phone = VaultPhone(uuid=SERIAL, config=config_file)

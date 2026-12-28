@@ -1,147 +1,180 @@
 # py-vault-adb-wrapper
 
-Python-Wrapper um [adbutils](https://github.com/openatx/adbutils), der ADB-Aktionen
-für ein Gerät als benannte Schritte in einer JSON-Datei definiert.
-
-## Installation
-
-```bash
-pip install .
-
-# für Entwicklung (installiert zusätzlich pytest und ruff):
-pip install -e ".[dev]"
-```
-
-## Voraussetzungen
-
-- Python 3.9+
-- adbutils >= 2.8.0
-- laufender ADB-Server (Teil der Android SDK Platform Tools)
-
-## Konfiguration
-
-Eine JSON-Datei enthält pro Geräte-Seriennummer (oder `IP:Port`) eine Liste
-benannter Aktionen. Jede Aktion ist eine Liste von Schritten
-`[typ, ...daten]`.
-
-```json
-{
-  "TA986027DH": {
-    "call_start": [
-      ["shell", "am start -a android.intent.action.CALL -d tel:$ARG0"]
-    ],
-    "call_end": [
-      ["shell", "input keyevent KEYCODE_ENDCALL"]
-    ],
-    "screenshot": [
-      ["shell", "screencap -p /sdcard/screenshot.png"],
-      ["pull", "/sdcard/screenshot.png", "./screenshot.png"]
-    ]
-  }
-}
-```
-
-### Schritt-Typen
-
-| Typ | Bedeutung | Beispiel |
-|-----|-----------|----------|
-| `shell` | Shell-Befehl ausführen | `["shell", "am start ..."]` |
-| `tap` | Tap-Koordinaten senden | `["tap", "500 300"]` |
-| `action` | Andere Aktion aus der Config aufrufen | `["action", "unlock_screen"]` |
-| `sleep` | Sekunden warten | `["sleep", "2"]` |
-| `push` | Datei auf das Gerät kopieren | `["push", "quelle", "ziel"]` |
-| `pull` | Datei vom Gerät holen | `["pull", "quelle", "ziel"]` |
-| `forward` | Port-Forwarding einrichten | `["forward", "8080", "8080"]` |
-
-`push`, `pull` und `forward` benötigen zwei Datenfelder; fehlt eines, wird
-`InsufficientArgumentsException` geworfen.
-
-### Argument-Platzhalter
-
-`$ARG0`, `$ARG1`, ... in den Aktionsdaten werden beim Aufruf durch die
-übergebenen Argumente ersetzt (einfache Ersetzung, keine echte
-Shell-Quotierung):
+Define Android device actions as named steps in a JSON file and run them from
+Python. Built on [adbutils](https://github.com/openatx/adbutils).
 
 ```python
 phone.action("call_start", "+491234567890")
 ```
 
-## Verwendung
+- Chain shell commands, taps, waits, file transfers and port forwards
+- Pass arguments into actions with `$ARG0`, `$ARG1`, ...
+- Reuse actions inside other actions
+- Connect over USB or WiFi
 
-```python
-from vault_adb_wrapper import VaultPhone, VaultPhoneException
+## Requirements
 
-try:
-    phone = VaultPhone(uuid="TA986027DH", config="phone.json")
+- Python 3.9+
+- adbutils 2.8.0 or newer (installed automatically)
+- A running ADB server (part of the Android SDK Platform Tools)
+- A device with USB or wireless debugging enabled
 
-    if phone.status():
-        phone.action("call_start", "+491234567890")
-        phone.action("call_end")
-except VaultPhoneException as e:
-    print(f"Fehler: {e}")
+## Installation
+
+```bash
+pip install git+https://github.com/vaultecki/py-vault-adb-wrapper.git
 ```
 
-Für eine Verbindung über WLAN (Gerät muss im TCP/IP-Debug-Modus sein):
+## Quick start
+
+1. Find your device's serial number with `adb devices`.
+
+2. Create a `phone.json`, using that serial number as the key:
+
+   ```json
+   {
+     "TA986027DH": {
+       "call_start": [
+         ["shell", "am start -a android.intent.action.CALL -d tel:$ARG0"]
+       ],
+       "call_end": [
+         ["shell", "input keyevent KEYCODE_ENDCALL"]
+       ],
+       "screenshot": [
+         ["shell", "screencap -p /sdcard/screenshot.png"],
+         ["pull", "/sdcard/screenshot.png", "./screenshot.png"]
+       ]
+     }
+   }
+   ```
+
+3. Run the actions:
+
+   ```python
+   from vault_adb_wrapper import VaultPhone, VaultPhoneException
+
+   try:
+       phone = VaultPhone(uuid="TA986027DH", config="phone.json")
+       phone.action("call_start", "+491234567890")
+       phone.action("call_end")
+       phone.action("screenshot")
+   except VaultPhoneException as e:
+       print(f"Error: {e}")
+   ```
+
+### Connecting over WiFi
+
+The device must be in TCP/IP debugging mode (`adb tcpip 5555`). Pass the
+address as a list, and use `"ip:port"` as the key in the config file:
 
 ```python
 phone = VaultPhone(uuid=["192.168.1.100", "5555"], config="phone.json")
+```
+
+```json
+{
+  "192.168.1.100:5555": {
+    "home": [["shell", "input keyevent KEYCODE_HOME"]]
+  }
+}
+```
+
+## Configuration
+
+The top-level keys are device serial numbers (or `ip:port`). Each device maps
+action names to a list of steps, and each step is a list: `[type, ...data]`.
+
+### Step types
+
+| Type | Description | Example |
+|------|-------------|---------|
+| `shell` | Run a shell command on the device | `["shell", "input keyevent KEYCODE_HOME"]` |
+| `tap` | Tap at the given screen coordinates | `["tap", "500 300"]` |
+| `action` | Run another action from the config | `["action", "unlock_screen"]` |
+| `sleep` | Wait for a number of seconds | `["sleep", 2]` |
+| `push` | Copy a local file to the device | `["push", "local.txt", "/sdcard/remote.txt"]` |
+| `pull` | Copy a file from the device | `["pull", "/sdcard/remote.txt", "local.txt"]` |
+| `forward` | Forward a local TCP port to a device port | `["forward", "8080", "8080"]` |
+
+### Argument placeholders
+
+`$ARG0`, `$ARG1`, ... are replaced with the arguments passed to `action()`.
+They work in every step type except `action`, which instead passes all of its
+arguments on to the nested action. A placeholder without a matching argument is
+left unchanged.
+
+```json
+"tap_at": [["tap", "$ARG0 $ARG1"]]
+```
+
+```python
+phone.action("tap_at", 500, 300)
 ```
 
 ## API
 
 ### `VaultPhone(uuid, config, host_ip="127.0.0.1", host_port=5037, connect_timeout=1.0)`
 
-- `uuid`: Geräte-Seriennummer, oder `[ip, port]` für eine WLAN-Verbindung
-- `config`: Pfad zur JSON-Konfigurationsdatei
-- `host_ip`, `host_port`: Adresse des ADB-Servers
-- `connect_timeout`: Timeout in Sekunden für den WLAN-Verbindungsaufbau
+| Parameter | Description |
+|-----------|-------------|
+| `uuid` | Device serial number, or `[ip, port]` for a WiFi connection |
+| `config` | Path to the JSON config file |
+| `host_ip`, `host_port` | Address of the ADB server |
+| `connect_timeout` | Timeout in seconds for the WiFi connection |
 
-Wirft `DeviceNotFoundException`, wenn das Gerät nicht in `adb devices`
-auftaucht, und `ConfigNotFoundException`, wenn für die UUID keine
-Konfiguration existiert.
+| Member | Description |
+|--------|-------------|
+| `action(name, *args) -> list` | Run an action and return one result per step |
+| `get_available_actions() -> list[str]` | Names of the configured actions |
+| `status() -> bool` | Whether the device was found at initialization (not a live check) |
+| `uuid` | The device serial number or `ip:port` |
 
-### Methoden
+### Error handling
 
-- `status() -> bool` — ob das Gerät bei der Initialisierung gefunden wurde
-- `action(name, *args) -> list` — führt die Schritte der benannten Aktion
-  aus und gibt deren Rückgabewerte als Liste zurück; wirft
-  `ActionNotFoundException`, wenn `name` nicht existiert
-- `get_available_actions() -> list[str]` — Namen der konfigurierten Aktionen
-- `uuid` (Property) — die Geräte-UUID
+All custom exceptions derive from `VaultPhoneException`:
 
-Ein einzelner fehlschlagender Schritt innerhalb einer Aktion bricht die
-Aktion nicht ab: der Fehler wird geloggt, `None` an der entsprechenden
-Stelle in die Ergebnisliste eingetragen, und mit dem nächsten Schritt
-weitergemacht.
+| Exception | Raised when |
+|-----------|-------------|
+| `DeviceNotFoundException` | The device is not connected or the ADB server is unreachable |
+| `ConfigNotFoundException` | The config file is missing or invalid, or has no entry for the device |
+| `ActionNotFoundException` | The requested action does not exist or has no steps |
+| `InsufficientArgumentsException` | A `push`, `pull` or `forward` step lacks its second field (logged by `action()`, see below) |
 
-## Exceptions
+**A failing step does not abort the action.** The error is logged, `None` is
+added to the result list, and the next step runs. Malformed steps (not a list,
+or without data) are skipped with a warning and add no result.
 
-```
-VaultPhoneException
-├── DeviceNotFoundException
-├── ConfigNotFoundException
-├── ActionNotFoundException
-└── InsufficientArgumentsException
-```
+### Logging
 
-## Logging
-
-Nutzt das Standard-`logging`-Modul unter dem Logger-Namen
-`vault_adb_wrapper`.
+Messages go to the `vault_adb_wrapper` logger. To see all of them:
 
 ```python
 import logging
+
+logging.basicConfig()
 logging.getLogger("vault_adb_wrapper").setLevel(logging.DEBUG)
 ```
 
-## Bekannte Einschränkungen
+## Known limitations
 
-- Die Argument-Ersetzung escaped nur Anführungszeichen, keine vollständige
-  Shell-Quotierung. Bei Verwendung von Nutzereingaben in `shell`-Aktionen
-  entsprechend vorsichtig sein.
-- Keine Rekursionsprüfung bei `action`-Schritten, die andere Aktionen
-  aufrufen (Endlosschleifen bei zyklischer Konfiguration möglich).
+- Argument substitution only escapes quotes; it is not full shell quoting. Do
+  not pass untrusted input to `shell` or `tap` steps.
+- Actions that call each other in a cycle are not detected.
 
-## Lizenz
+## Development
 
-Apache License 2.0, siehe LICENSE.
+```bash
+git clone https://github.com/vaultecki/py-vault-adb-wrapper.git
+cd py-vault-adb-wrapper
+pip install -e ".[dev]"
+
+pytest
+ruff check .
+ruff format --check .
+```
+
+The tests use mocks and need neither a device nor an ADB server.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE).
